@@ -1,0 +1,29 @@
+{
+  "config": {
+    "batch_size": 4,
+    "lr": 0.001,
+    "pos_weight": 10.0,
+    "base_channels": 16,
+    "height": 256,
+    "width": 352,
+    "patience": 8,
+    "seed": 42,
+    "smoke_test": false
+  },
+  "root": "C:\\Users\\neaimero\\APLICALR",
+  "output": "C:\\Users\\neaimero\\APLICALR\\results\\unet_v2_20261019_154125_874528",
+  "device": "cuda",
+  "pytorch_version": "2.11.0+cu128",
+  "split_sha256": {
+    "train": "4c0c4d3b66ab985f6bb9e8d19cb384e07534279d63ac206c08555e17c1f0e142",
+    "val": "c653a378eebe05f49da58a43f4ddc893643edade82c952cda8adb7f33ad16bc2"
+  },
+  "trainer_sha256": "9375cab1e7ae533728d70c8f113583f6335332b667316d1ab1ba111dd9913788",
+  "loader_sha256": "0c35dad888584503178d2bdfee5d93550b0943cf9167357b30ed1f261856ced9",
+  "loss": "0.5 weighted BCEWithLogits (pos_weight=10.0) + 0.5 per-image soft Dice loss (smooth=1)",
+  "selection": "minimum validation loss",
+  "threshold": 0.5,
+  "augmentation": "none, controlled comparison with V1",
+  "input_scaling": "uint8 / 255",
+  "test_set_used": false
+}
