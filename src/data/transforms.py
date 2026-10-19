@@ -1,11 +1,8 @@
-r"""Preprocessing and data augmentation for APLICALR (learning skeleton).
+r"""Preprocessing and data augmentation for APLICALR.
 
-Run from the project directory:
+Run from the project directory to self-test every function:
     .venv/Scripts/python.exe src/data/transforms.py
 
-The blocks marked "TODO (Amédée)" are left empty on purpose. Fill them one at
-a time, in order, and rerun this file: the self-test at the bottom checks each
-function and says which ones are done, wrong, or still missing.
 Output once everything passes: results/augmentation_preview.png.
 
 Tensor convention (same as ultrasound_dataset.py):
@@ -38,9 +35,9 @@ def zscore_normalize(image, eps=1e-6):
 
     eps avoids a division by zero on a constant (e.g. fully black) image.
     """
-    # TODO (Amédée) — environ 3 lignes.
-    # Indices : image.mean(), image.std(). Mettre eps au dénominateur.
-    raise NotImplementedError
+    mean = image.mean()
+    std = image.std()
+    return (image - mean) / (std + eps)
 
 
 # ---------------------------------------------------------------------------
@@ -50,13 +47,10 @@ def zscore_normalize(image, eps=1e-6):
 def random_hflip(image, mask, p=HFLIP_P):
     """With probability p, mirror image AND mask left-right (never up-down:
     the probe is always at the top of an ultrasound image)."""
-    # TODO (Amédée)
-    # 1. Tirer un nombre uniforme dans [0, 1) : torch.rand(1).item()
-    # 2. S'il est < p : retourner torch.flip(image, dims=[...]) et la même chose
-    #    pour le masque. Question : dans [1, H, W], quel indice est la largeur ?
-    #    (un indice négatif marche aussi : -1 = dernière dimension)
-    # 3. Sinon : retourner image, mask inchangés.
-    raise NotImplementedError
+    # One draw decides for both tensors; dims=[-1] is the width axis of [1, H, W].
+    if torch.rand(1).item() < p:
+        return torch.flip(image, dims=[-1]), torch.flip(mask, dims=[-1])
+    return image, mask
 
 
 def random_affine(image, mask, max_angle_deg=MAX_ANGLE_DEG, scale_range=SCALE_RANGE):
@@ -66,27 +60,25 @@ def random_affine(image, mask, max_angle_deg=MAX_ANGLE_DEG, scale_range=SCALE_RA
     angle = math.radians(torch.empty(1).uniform_(-max_angle_deg, max_angle_deg).item())
     scale = torch.empty(1).uniform_(*scale_range).item()
 
-    # TODO (Amédée) — étape A : la matrice theta, de forme [1, 2, 3].
-    # affine_grid travaille en coordonnées normalisées : [-1, 1] sur chaque axe.
-    # Comme l'image n'est pas carrée (H != W), une rotation « naïve » l'écraserait ;
-    # la matrice correcte (c = cos(angle), s = sin(angle)) est :
-    #     [[ c / scale,              -s / scale * H / W,   0 ],
-    #      [ s / scale * W / H,       c / scale,           0 ]]
-    # theta indique où aller CHERCHER chaque pixel de sortie dans l'entrée :
-    # diviser par scale revient donc à zoomer d'un facteur scale.
-    # Construire avec torch.tensor([[...], [...]], dtype=image.dtype), puis
-    # ajouter la dimension de batch avec [None] (ou .unsqueeze(0)).
+    # A. theta maps each OUTPUT position to the INPUT position to read, in
+    #    normalized coordinates [-1, 1]. The H/W and W/H factors compensate for
+    #    the non-square image; dividing by scale zooms in by that factor.
+    c, s = math.cos(angle), math.sin(angle)
+    theta = torch.tensor(
+        [[c / scale, -s / scale * height / width, 0.0],
+         [s / scale * width / height, c / scale, 0.0]],
+        dtype=image.dtype,
+    )[None]  # [1, 2, 3]
 
-    # TODO (Amédée) — étape B : la grille d'échantillonnage.
-    # grid = F.affine_grid(theta, size=..., align_corners=False)
-    # size = forme du batch de sortie [N, C, H, W], ici N = 1 : image[None].shape
+    # B. One (x, y) input address per output pixel: grid shape [1, H, W, 2].
+    grid = F.affine_grid(theta, size=image[None].shape, align_corners=False)
 
-    # TODO (Amédée) — étape C : appliquer la MÊME grille aux deux tenseurs.
-    # F.grid_sample(entrée [N, C, H, W], grid, mode=..., padding_mode="zeros",
-    #               align_corners=False)
-    # → ajouter la dimension N avec [None], puis la retirer avec [0].
-    # Image : mode="bilinear". Masque : quel mode pour qu'il reste strictement 0/1 ?
-    raise NotImplementedError
+    # C. Read both tensors at the SAME addresses. Nearest keeps the mask 0/1.
+    image = F.grid_sample(image[None], grid, mode="bilinear",
+                          padding_mode="zeros", align_corners=False)[0]
+    mask = F.grid_sample(mask[None], grid, mode="nearest",
+                         padding_mode="zeros", align_corners=False)[0]
+    return image, mask
 
 
 def random_gamma(image, gamma_range=GAMMA_RANGE):
@@ -96,12 +88,9 @@ def random_gamma(image, gamma_range=GAMMA_RANGE):
     Linear brightness/contrast (a * x + b) is deliberately absent: the
     per-image z-score would cancel it exactly. Gamma is non-linear, so it survives.
     """
-    # TODO (Amédée) — environ 2 lignes.
-    # 1. Tirer gamma uniformément dans gamma_range (voir comment random_affine
-    #    tire scale).
-    # 2. Retourner image ** gamma. Question : pourquoi le résultat reste-t-il
-    #    dans [0, 1] sans clamp ?
-    raise NotImplementedError
+    # For x in [0, 1] and gamma > 0, x ** gamma stays in [0, 1]: no clamp needed.
+    gamma = torch.empty(1).uniform_(*gamma_range).item()
+    return image ** gamma
 
 
 # ---------------------------------------------------------------------------
@@ -109,30 +98,40 @@ def random_gamma(image, gamma_range=GAMMA_RANGE):
 # ---------------------------------------------------------------------------
 
 class TrainTransform:
-    """Random augmentation, then normalization. Training split only."""
+    """Random augmentation, then normalization. Training split only.
+
+    normalize=False keeps the [0, 1] scaling, to measure augmentation alone.
+    """
 
     def __init__(self, hflip_p=HFLIP_P, max_angle_deg=MAX_ANGLE_DEG,
-                 scale_range=SCALE_RANGE, gamma_range=GAMMA_RANGE):
+                 scale_range=SCALE_RANGE, gamma_range=GAMMA_RANGE, normalize=True):
         self.hflip_p = hflip_p
         self.max_angle_deg = max_angle_deg
         self.scale_range = scale_range
         self.gamma_range = gamma_range
+        self.normalize = normalize
 
     def __call__(self, image, mask):
-        # TODO (Amédée) — l'ordre compte :
-        # 1. géométrique, sur l'image ET le masque : random_hflip, puis random_affine
-        # 2. intensité, sur l'image seule (encore dans [0, 1]) : random_gamma
-        # 3. normalisation : zscore_normalize
-        # Passer les paramètres stockés dans self. Retourner image, mask.
-        raise NotImplementedError
+        # Geometry on both tensors, then intensity on the image (still in
+        # [0, 1]), then normalization last.
+        image, mask = random_hflip(image, mask, self.hflip_p)
+        image, mask = random_affine(image, mask, self.max_angle_deg, self.scale_range)
+        image = random_gamma(image, self.gamma_range)
+        return (zscore_normalize(image) if self.normalize else image), mask
 
 
 class EvalTransform:
-    """Deterministic: normalization only. Validation, test and the app."""
+    """Deterministic: normalization only. Validation, test and the app.
+
+    normalize=False returns the inputs unchanged (the original [0, 1] scaling).
+    """
+
+    def __init__(self, normalize=True):
+        self.normalize = normalize
 
     def __call__(self, image, mask):
-        # TODO (Amédée) — 1 ligne. Question : pourquoi aucun aléatoire ici ?
-        raise NotImplementedError
+        # No randomness: a score must not depend on a random draw.
+        return (zscore_normalize(image) if self.normalize else image), mask
 
 
 class TransformedDataset(Dataset):
@@ -145,16 +144,18 @@ class TransformedDataset(Dataset):
         self.base = base_dataset
         self.transform = transform
 
+    @property
+    def rows(self):
+        """CSV rows of the base dataset (used by the training scripts)."""
+        return self.base.rows
+
     def __len__(self):
-        # TODO (Amédée) — 1 ligne : même longueur que le dataset de base.
-        raise NotImplementedError
+        return len(self.base)
 
     def __getitem__(self, index):
-        # TODO (Amédée)
-        # 1. sample = self.base[index] → dictionnaire "image", "mask", "sample_id"
-        # 2. appliquer self.transform à l'image et au masque
-        # 3. retourner un NOUVEAU dictionnaire avec les mêmes trois clés
-        raise NotImplementedError
+        sample = self.base[index]
+        image, mask = self.transform(sample["image"], sample["mask"])
+        return {"image": image, "mask": mask, "sample_id": sample["sample_id"]}
 
 
 # ---------------------------------------------------------------------------
